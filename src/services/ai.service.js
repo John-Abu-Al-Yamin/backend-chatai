@@ -2,6 +2,19 @@ import {ai, model} from "../config/ai.config.js";
 import SYSTEM_INSTRUCTIONS from "../config/ai-instructions.js";
 
 const AI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 30000;
+const ALLOWED_SUGGESTION_CATEGORIES = new Set([
+  "ingredients",
+  "allergens",
+  "preparation",
+  "taste",
+  "dietary",
+  "similar",
+  "portion",
+  "recommendation",
+  "price",
+  "menu",
+  "general",
+]);
 
 const createAIError = (message, statusCode, cause) => {
   const error = new Error(message);
@@ -23,6 +36,124 @@ const buildContents = (conversationHistory = [], message) => {
   return [...history, {role: "user", parts: [{text: message}]}];
 };
 
+const normalizeSuggestedQuestions = (value) => {
+  if (!Array.isArray(value)) return [];
+
+  const seen = new Set();
+  const normalized = [];
+
+  for (const item of value) {
+    const text = typeof item?.text === "string" ? item.text.trim() : "";
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const rawCategory =
+      typeof item?.category === "string" ? item.category.trim().toLowerCase() : "general";
+    const category = ALLOWED_SUGGESTION_CATEGORIES.has(rawCategory) ? rawCategory : "general";
+
+    normalized.push({ text, category });
+    if (normalized.length === 3) break;
+  }
+
+  return normalized;
+};
+
+const getFallbackSuggestedQuestions = (language = "en") => {
+  const lang = String(language || "en").toLowerCase().split("-")[0];
+  const byLang = {
+    en: [
+      { text: "What ingredients are in this dish?", category: "ingredients" },
+      { text: "Are there any allergens I should know about?", category: "allergens" },
+      { text: "Can you recommend a similar dish?", category: "similar" },
+    ],
+    ar: [
+      { text: "إيه مكونات الطبق ده؟", category: "ingredients" },
+      { text: "فيه أي مواد مسببة للحساسية؟", category: "allergens" },
+      { text: "تنصحني بطبق مشابه؟", category: "similar" },
+    ],
+    de: [
+      { text: "Welche Zutaten enthält dieses Gericht?", category: "ingredients" },
+      { text: "Gibt es Allergene, die ich kennen sollte?", category: "allergens" },
+      { text: "Können Sie ein ähnliches Gericht empfehlen?", category: "similar" },
+    ],
+    fr: [
+      { text: "Quels sont les ingrédients de ce plat ?", category: "ingredients" },
+      { text: "Y a-t-il des allergènes à connaître ?", category: "allergens" },
+      { text: "Pouvez-vous recommander un plat similaire ?", category: "similar" },
+    ],
+    ru: [
+      { text: "Какие ингредиенты в этом блюде?", category: "ingredients" },
+      { text: "Есть ли аллергены, о которых стоит знать?", category: "allergens" },
+      { text: "Можете посоветовать похожее блюдо?", category: "similar" },
+    ],
+    el: [
+      { text: "Ποια είναι τα υλικά αυτού του πιάτου;", category: "ingredients" },
+      { text: "Υπάρχουν αλλεργιογόνα που πρέπει να γνωρίζω;", category: "allergens" },
+      { text: "Μπορείτε να προτείνετε ένα παρόμοιο πιάτο;", category: "similar" },
+    ],
+  };
+
+  return byLang[lang] || byLang.en;
+};
+
+const parseAIResult = (rawText) => {
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    return { reply: "", suggestedQuestions: [] };
+  }
+
+  try {
+    const parsed = JSON.parse(rawText);
+    const reply = typeof parsed?.reply === "string" ? parsed.reply.trim() : "";
+    const suggestedQuestions = normalizeSuggestedQuestions(parsed?.suggestedQuestions);
+    return { reply, suggestedQuestions };
+  } catch {
+    return { reply: rawText.trim(), suggestedQuestions: [] };
+  }
+};
+
+const extractReplyFromPartialJson = (rawText) => {
+  if (typeof rawText !== "string") return "";
+  const key = '"reply"';
+  const keyIndex = rawText.indexOf(key);
+  if (keyIndex === -1) return "";
+  let i = rawText.indexOf(":", keyIndex + key.length);
+  if (i === -1) return "";
+  i += 1;
+  while (i < rawText.length && /\s/.test(rawText[i])) i += 1;
+  if (rawText[i] !== '"') return "";
+  i += 1;
+  let out = "";
+  let escaping = false;
+  while (i < rawText.length) {
+    const ch = rawText[i];
+    if (escaping) {
+      if (ch === "n") out += "\n";
+      else if (ch === "t") out += "\t";
+      else if (ch === "r") out += "\r";
+      else if (ch === '"') out += '"';
+      else if (ch === "\\") out += "\\";
+      else out += ch;
+      escaping = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      escaping = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      return out;
+    }
+    out += ch;
+    i += 1;
+  }
+  // unterminated string (stream in progress) - return what we have
+  return out;
+};
+
 const generateResponse = async ({
   systemInstructions = SYSTEM_INSTRUCTIONS,
   menu,
@@ -42,6 +173,25 @@ const generateResponse = async ({
       contents: buildContents(conversationHistory, message),
       config: {
         systemInstruction: fullSystemInstruction,
+        responseMimeType: "application/json",
+        responseJsonSchema: {
+          type: "object",
+          properties: {
+            reply: { type: "string" },
+            suggestedQuestions: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  text: { type: "string" },
+                  category: { type: "string" },
+                },
+                required: ["text", "category"],
+              },
+            },
+          },
+          required: ["reply", "suggestedQuestions"],
+        },
         httpOptions: {timeout: AI_TIMEOUT_MS},
       },
     });
@@ -68,16 +218,123 @@ const generateResponse = async ({
   }
 
   const rawText = response?.text;
-  const text = typeof rawText === "string" ? rawText.trim() : "";
+  const parsed = parseAIResult(rawText);
 
-  if (!text) {
+  if (!parsed.reply) {
     throw createAIError(
       "The AI service returned an empty response. Please try again.",
       502,
     );
   }
 
-  return text;
+  return parsed;
+};
+
+const generateResponseStream = async ({
+  systemInstructions = SYSTEM_INSTRUCTIONS,
+  menu,
+  conversationHistory = [],
+  message,
+  imageContext = "",
+  onReplyDelta,
+}) => {
+  const menuContext = `Restaurant Menu (source of truth):\n${JSON.stringify(menu)}`;
+  const fullSystemInstruction = [systemInstructions, menuContext, imageContext]
+    .filter(Boolean)
+    .join("\n\n");
+
+  let stream;
+  try {
+    stream = await ai.models.generateContentStream({
+      model,
+      contents: buildContents(conversationHistory, message),
+      config: {
+        systemInstruction: fullSystemInstruction,
+        responseMimeType: "application/json",
+        responseJsonSchema: {
+          type: "object",
+          properties: {
+            reply: { type: "string" },
+            suggestedQuestions: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  text: { type: "string" },
+                  category: { type: "string" },
+                },
+                required: ["text", "category"],
+              },
+            },
+          },
+          required: ["reply", "suggestedQuestions"],
+        },
+        httpOptions: {timeout: AI_TIMEOUT_MS},
+      },
+    });
+  } catch (error) {
+    console.error("========== GEMINI API STREAM ERROR ==========");
+    console.error("Name:", error?.name);
+    console.error("Message:", error?.message);
+    console.error("Status:", error?.status);
+    console.error("Code:", error?.code);
+    console.error("=============================================");
+
+    const isTimeout =
+      error?.name === "AbortError" ||
+      error?.name === "TimeoutError" ||
+      /timeout|timed out/i.test(error?.message || "");
+
+    throw createAIError(
+      isTimeout
+        ? "The AI service timed out. Please try again."
+        : "The AI service is currently unavailable. Please try again.",
+      isTimeout ? 504 : 502,
+      error,
+    );
+  }
+
+  let accumulated = "";
+  let lastReply = "";
+
+  try {
+    for await (const chunk of stream) {
+      const chunkText = typeof chunk?.text === "string" ? chunk.text : "";
+      if (!chunkText) continue;
+      accumulated += chunkText;
+      const nextReply = extractReplyFromPartialJson(accumulated);
+      if (nextReply && nextReply.length > lastReply.length) {
+        const delta = nextReply.slice(lastReply.length);
+        lastReply = nextReply;
+        if (delta && typeof onReplyDelta === "function") {
+          onReplyDelta(delta, nextReply);
+        }
+      }
+    }
+  } catch (error) {
+    console.error("========== GEMINI STREAM READ ERROR ==========");
+    console.error("Name:", error?.name);
+    console.error("Message:", error?.message);
+    console.error("==============================================");
+    const isTimeout =
+      error?.name === "AbortError" ||
+      error?.name === "TimeoutError" ||
+      /timeout|timed out/i.test(error?.message || "");
+    throw createAIError(
+      isTimeout
+        ? "The AI service timed out. Please try again."
+        : "The AI service is currently unavailable. Please try again.",
+      isTimeout ? 504 : 502,
+      error,
+    );
+  }
+
+  const parsed = parseAIResult(accumulated);
+  const reply = parsed.reply || lastReply;
+  if (!reply) {
+    throw createAIError("The AI service returned an empty response. Please try again.", 502);
+  }
+  return { reply, suggestedQuestions: parsed.suggestedQuestions || [] };
 };
 
 const identifyMenuItems = async ({
@@ -150,4 +407,4 @@ const identifyMenuItems = async ({
   }
 };
 
-export {generateResponse, identifyMenuItems};
+export {generateResponse, generateResponseStream, identifyMenuItems, getFallbackSuggestedQuestions};

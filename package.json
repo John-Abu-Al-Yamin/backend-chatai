@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "seed:menu": "node src/seeders/menu.seeder.js"
+    "seed:menu": "node src/seeders/menu.seeder.js",
+    "migrate:menu": "node src/seeders/migrate.menu.js"
   },
   "keywords": [],
   "author": "",

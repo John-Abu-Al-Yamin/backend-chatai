@@ -128,6 +128,23 @@ const findMenuItemsInText = (text, menu = []) => {
     return exactMatches;
   }
 
+  const categoryMatches = menu.filter((item) => {
+    const category = normalizeText(item.category);
+
+    if (!category) {
+      return false;
+    }
+
+    return category
+      .split(" ")
+      .filter((token) => token.length > 2)
+      .some((token) => textTokens.has(token));
+  });
+
+  if (categoryMatches.length) {
+    return categoryMatches;
+  }
+
   const tokenOwners = new Map();
 
   menu.forEach((item) => {
@@ -229,19 +246,6 @@ const buildImageContext = (requestedItems, images) => {
   return `IMAGE ATTACHMENTS:\n${parts.join("\n")}`;
 };
 
-const RECOMMENDATION_INTENT_PATTERN = new RegExp([
-  "\\b(?:recommend|recommendation|suggest|suggestion|best\\s+seller|best\\s+sellers|popular|top|favorite|favourites?|favorites?|must\\s+try|what\\s+should\\s+i\\s+try|what\\s+do\\s+you\\s+recommend)\\b",
-  "\\b(?:explore\\s+(?:the\\s+)?menu|show\\s+(?:me\\s+)?(?:the\\s+)?menu|see\\s+(?:the\\s+)?menu|menu)\\b",
-  "\\b(?:vegetarian|vegan|gluten[- ]?free|dairy[- ]?free)\\b",
-  "\\b(?:empfehl|beliebt|bestseller|speisekarte|vegetarisch|vorschlag)\\w*\\b",
-  "\\b(?:recommand|populaire|meilleur|menu|végétarien|suggestion)\\w*\\b",
-  "رشح|ترشح|اقترح|الأكثر\\s*طلب|الاكثر\\s*طلب|افضل|أفضل|مميز|شائع|نباتي|فيجتريان|منيو|قائمة",
-  "порекоменд|рекоменд|посовет|популяр|лучшее|хит|меню|вегетариан",
-].join("|"), "iu");
-
-const isRecommendationIntent = (message) =>
-  typeof message === "string" && RECOMMENDATION_INTENT_PATTERN.test(message);
-
 const getMenuImages = async ({
   message,
   conversationHistory = [],
@@ -265,6 +269,38 @@ const getMenuImages = async ({
     requestedItems = matchMenuItemsByName(identifiedNames, menu);
   }
 
+  if (!requestedItems.length) {
+    return {
+      images: [],
+      referencedDishes: [],
+      imageRequested: explicitImageRequest,
+      context: explicitImageRequest ? buildImageContext([], []) : NO_IMAGE_CONTEXT,
+    };
+  }
+
+  const referencedDishes = requestedItems
+    .map((item) => ({
+      id: item._id ? String(item._id) : undefined,
+      name: item.name,
+      images: explicitImageRequest
+        ? getItemImages(item).map((url) => ({
+            url,
+            alt: item.name,
+            dishId: item._id ? String(item._id) : undefined,
+          }))
+        : [],
+    }))
+    .filter((d) => d.name);
+
+  if (!explicitImageRequest) {
+    return {
+      images: [],
+      referencedDishes,
+      imageRequested: false,
+      context: NO_IMAGE_CONTEXT,
+    };
+  }
+
   const allImages = dedupeImages(
     requestedItems.flatMap((item) =>
       getItemImages(item).map((url) => ({
@@ -275,33 +311,11 @@ const getMenuImages = async ({
     ),
   );
 
-  const referencedDishes = requestedItems.map((item) => ({
-    id: item._id ? String(item._id) : undefined,
-    name: item.name,
-    images: getItemImages(item).map((url) => ({
-      url,
-      alt: item.name,
-      dishId: item._id ? String(item._id) : undefined,
-    })),
-  })).filter((d) => d.name);
-
-  if (!requestedItems.length) {
-    return {
-      images: [],
-      referencedDishes: [],
-      imageRequested: explicitImageRequest,
-      context: explicitImageRequest ? buildImageContext([], []) : NO_IMAGE_CONTEXT,
-    };
-  }
-
-  const recommendation = isRecommendationIntent(message);
-  const showImages = explicitImageRequest || (recommendation && requestedItems.length > 0);
-
   return {
-    images: showImages ? allImages : [],
+    images: allImages,
     referencedDishes,
-    imageRequested: explicitImageRequest,
-    context: showImages ? buildImageContext(requestedItems, allImages) : NO_IMAGE_CONTEXT,
+    imageRequested: true,
+    context: buildImageContext(requestedItems, allImages),
   };
 };
 

@@ -109,7 +109,6 @@ const prepareChatContext = async ({ message, conversationId }) => {
 
 const augmentReferencedDishesFromReply = ({ message, reply, menu, imageRequested, referencedDishes, images }) => {
   let nextReferencedDishes = Array.isArray(referencedDishes) ? referencedDishes : [];
-  let nextImages = Array.isArray(images) ? images : [];
 
   if (!imageRequested && nextReferencedDishes.length === 0 && typeof reply === "string") {
     const recPattern = /\b(recommend|recommendation|suggest|suggestion|best\s+seller|best\s+sellers|popular|top|favorite|favourites?|favorites?|must\s+try|vegetarian|vegan|menu|empfehl|beliebt|bestseller|speisekarte|vegetarisch|recommand|populaire|meilleur|végétarien|رشح|ترشح|اقترح|الأكثر\s*طلب|الاكثر\s*طلب|افضل|أفضل|مميز|شائع|نباتي|منيو|قائمة|порекоменд|рекоменд|посовет|популяр|лучшее|меню|вегетариан)\b/iu;
@@ -122,21 +121,16 @@ const augmentReferencedDishesFromReply = ({ message, reply, menu, imageRequested
       });
       const deduped = [...new Map(matched.map((i) => [String(i._id || i.name), i])).values()];
       if (deduped.length > 0) {
-        const getItemImages = (item) => {
-          const raw = Array.isArray(item?.images) && item.images.length ? item.images : (item?.imageUrl ? [item.imageUrl] : []);
-          return [...new Set(raw.filter((u) => typeof u === "string").map((u) => u.trim()).filter(Boolean))];
-        };
         nextReferencedDishes = deduped.map((item) => ({
           id: item._id ? String(item._id) : undefined,
           name: item.name,
-          images: getItemImages(item).map((url) => ({ url, alt: item.name, dishId: item._id ? String(item._id) : undefined })),
+          images: [],
         }));
-        nextImages = nextReferencedDishes.flatMap((d) => d.images);
       }
     }
   }
 
-  return { referencedDishes: nextReferencedDishes, images: nextImages };
+  return { referencedDishes: nextReferencedDishes, images: Array.isArray(images) ? images : [] };
 };
 
 const finalizeChatResult = async ({

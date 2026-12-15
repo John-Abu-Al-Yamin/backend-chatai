@@ -1,4 +1,4 @@
-import { processChatMessage, getInitialSuggestedQuestions } from "../services/chat.service.js";
+import { processChatMessage, processChatMessageStream, getInitialSuggestedQuestions } from "../services/chat.service.js";
 import { resolveLanguageFromAcceptLanguage } from "../config/suggested-questions.js";
 
 const MAX_MESSAGE_LENGTH = Number(process.env.MAX_MESSAGE_LENGTH) || 2000;
@@ -59,6 +59,61 @@ const sendChatMessage = async (req, res, next) => {
   }
 };
 
+const writeSseEvent = (res, event, data) => {
+  res.write(`event: ${event}\n`);
+  res.write(`data: ${JSON.stringify(data)}\n\n`);
+};
+
+const sendChatMessageStream = async (req, res) => {
+  let clientClosed = false;
+  req.on("close", () => {
+    clientClosed = true;
+  });
+
+  try {
+    const payload = validateChatPayload(req.body);
+
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    if (typeof res.flushHeaders === "function") {
+      res.flushHeaders();
+    }
+
+    const result = await processChatMessageStream({
+      ...payload,
+      onReplyDelta: (delta, fullReply) => {
+        if (clientClosed || res.writableEnded) return;
+        writeSseEvent(res, "delta", { delta, reply: fullReply });
+      },
+    });
+
+    if (!clientClosed && !res.writableEnded) {
+      writeSseEvent(res, "done", toChatResponse(result));
+      res.end();
+    }
+  } catch (error) {
+    if (clientClosed || res.writableEnded) return;
+    const statusCode = error?.statusCode || 500;
+    const message =
+      statusCode >= 500
+        ? "The assistant is temporarily unavailable. Please try again."
+        : error?.message || "Unable to process your request.";
+    try {
+      if (!res.headersSent) {
+        res.status(statusCode).json({ success: false, message });
+        return;
+      }
+      writeSseEvent(res, "error", { success: false, message, statusCode });
+      res.end();
+    } catch {
+      if (!res.writableEnded) res.end();
+    }
+  }
+};
+
 const getChatWelcome = async (req, res) => {
   const language = resolveLanguageFromAcceptLanguage(req.headers["accept-language"]);
   res.status(200).json({
@@ -67,4 +122,4 @@ const getChatWelcome = async (req, res) => {
   });
 };
 
-export { sendChatMessage, getChatWelcome, MAX_MESSAGE_LENGTH };
+export { sendChatMessage, sendChatMessageStream, getChatWelcome, MAX_MESSAGE_LENGTH };

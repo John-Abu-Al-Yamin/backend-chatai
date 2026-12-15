@@ -47,6 +47,8 @@ const toChatResponse = (result) => ({
   referencedDishes: Array.isArray(result.referencedDishes) ? result.referencedDishes : [],
   imageRequested: Boolean(result.imageRequested),
   suggestedQuestions: Array.isArray(result.suggestedQuestions) ? result.suggestedQuestions : [],
+  intent: result.intent || "none",
+  actions: Array.isArray(result.actions) ? result.actions : [],
 });
 
 const sendChatMessage = async (req, res, next) => {

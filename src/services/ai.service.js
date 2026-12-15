@@ -1,5 +1,9 @@
 import {ai, model} from "../config/ai.config.js";
 import SYSTEM_INSTRUCTIONS from "../config/ai-instructions.js";
+import { INTENTS, normalizeIntent } from "../config/intents.js";
+import { normalizeLanguageCode } from "../config/suggested-questions.js";
+import { buildRestaurantContext } from "../config/restaurant-info.js";
+import { detectLanguage, getLanguageLabel } from "./language.service.js";
 
 const AI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 30000;
 const ALLOWED_SUGGESTION_CATEGORIES = new Set([
@@ -13,6 +17,7 @@ const ALLOWED_SUGGESTION_CATEGORIES = new Set([
   "recommendation",
   "price",
   "menu",
+  "reservation",
   "general",
 ]);
 
@@ -34,6 +39,60 @@ const buildContents = (conversationHistory = [], message) => {
     }));
 
   return [...history, {role: "user", parts: [{text: message}]}];
+};
+
+const buildResponseJsonSchema = () => ({
+  type: "object",
+  properties: {
+    reply: { type: "string" },
+    intent: {
+      type: "string",
+      enum: Object.values(INTENTS),
+    },
+    suggestedQuestions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          text: { type: "string" },
+          category: { type: "string" },
+        },
+        required: ["text", "category"],
+      },
+    },
+  },
+  required: ["reply", "intent", "suggestedQuestions"],
+});
+
+const buildLanguageContext = (language) => {
+  const lang = normalizeLanguageCode(language);
+  const label = getLanguageLabel(lang);
+
+  return [
+    `CUSTOMER_LANGUAGE: ${lang} (${label})`,
+    `Write both "reply" and every "suggestedQuestions[].text" in ${label}.`,
+    `Never write suggested questions in English when the customer language is not English.`,
+    `Keep "category" values as fixed lowercase internal identifiers. Do not translate category identifiers.`,
+  ].join("\n");
+};
+
+const buildSystemInstruction = ({
+  systemInstructions = SYSTEM_INSTRUCTIONS,
+  language = "en",
+  restaurantContext = buildRestaurantContext(),
+  menu,
+  imageContext = "",
+}) => {
+  const menuContext = `Restaurant Menu (source of truth for menu facts only):\n${JSON.stringify(menu)}`;
+  return [
+    systemInstructions,
+    buildLanguageContext(language),
+    restaurantContext,
+    menuContext,
+    imageContext,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 };
 
 const normalizeSuggestedQuestions = (value) => {
@@ -60,9 +119,8 @@ const normalizeSuggestedQuestions = (value) => {
   return normalized;
 };
 
-const getFallbackSuggestedQuestions = (language = "en") => {
-  const lang = String(language || "en").toLowerCase().split("-")[0];
-  const byLang = {
+const FALLBACK_SUGGESTED_QUESTIONS = {
+  [INTENTS.NONE]: {
     en: [
       { text: "What ingredients are in this dish?", category: "ingredients" },
       { text: "Are there any allergens I should know about?", category: "allergens" },
@@ -93,23 +151,110 @@ const getFallbackSuggestedQuestions = (language = "en") => {
       { text: "Υπάρχουν αλλεργιογόνα που πρέπει να γνωρίζω;", category: "allergens" },
       { text: "Μπορείτε να προτείνετε ένα παρόμοιο πιάτο;", category: "similar" },
     ],
-  };
-
-  return byLang[lang] || byLang.en;
+  },
+  [INTENTS.RESERVATION]: {
+    en: [
+      { text: "How can I check table availability?", category: "reservation" },
+      { text: "Can I book a table for tonight?", category: "reservation" },
+      { text: "Who can help me with a reservation?", category: "general" },
+    ],
+    ar: [
+      { text: "إزاي أعرف لو فيه ترابيزة متاحة؟", category: "reservation" },
+      { text: "ممكن أحجز ترابيزة النهارده؟", category: "reservation" },
+      { text: "مين من المطعم يقدر يساعدني في الحجز؟", category: "general" },
+    ],
+    de: [
+      { text: "Wie kann ich einen Tisch reservieren?", category: "reservation" },
+      { text: "Gibt es heute Abend einen freien Tisch?", category: "reservation" },
+      { text: "Wer kann mir bei der Reservierung helfen?", category: "general" },
+    ],
+    fr: [
+      { text: "Comment puis-je réserver une table ?", category: "reservation" },
+      { text: "Y a-t-il une table disponible ce soir ?", category: "reservation" },
+      { text: "Qui peut m'aider pour une réservation ?", category: "general" },
+    ],
+    ru: [
+      { text: "Как узнать, есть ли свободный столик?", category: "reservation" },
+      { text: "Можно забронировать столик на сегодня?", category: "reservation" },
+      { text: "Кто может помочь с бронированием?", category: "general" },
+    ],
+    el: [
+      { text: "Πώς μπορώ να δω αν υπάρχει τραπέζι;", category: "reservation" },
+      { text: "Μπορώ να κλείσω τραπέζι για απόψε;", category: "reservation" },
+      { text: "Ποιος μπορεί να με βοηθήσει με την κράτηση;", category: "general" },
+    ],
+  },
+  [INTENTS.CONTACT_STAFF]: {
+    en: [
+      { text: "How can I speak with the restaurant staff?", category: "general" },
+      { text: "Can I contact the manager?", category: "general" },
+      { text: "Can someone from the restaurant call me?", category: "general" },
+    ],
+    ar: [
+      { text: "إزاي أكلم حد من المطعم؟", category: "general" },
+      { text: "ممكن أتواصل مع المسؤول؟", category: "general" },
+      { text: "ممكن حد من المطعم يتواصل معايا؟", category: "general" },
+    ],
+    de: [
+      { text: "Wie kann ich mit jemandem vom Restaurant sprechen?", category: "general" },
+      { text: "Kann ich den Manager kontaktieren?", category: "general" },
+      { text: "Kann mich jemand vom Restaurant anrufen?", category: "general" },
+    ],
+    fr: [
+      { text: "Comment puis-je parler avec l'équipe ?", category: "general" },
+      { text: "Puis-je contacter le responsable ?", category: "general" },
+      { text: "Quelqu'un de l'équipe peut-il me rappeler ?", category: "general" },
+    ],
+    ru: [
+      { text: "Как поговорить с кем-то из команды ресторана?", category: "general" },
+      { text: "Можно связаться с администратором?", category: "general" },
+      { text: "Может ли кто-то из ресторана мне позвонить?", category: "general" },
+    ],
+    el: [
+      { text: "Πώς μπορώ να μιλήσω με κάποιον από την ομάδα;", category: "general" },
+      { text: "Μπορώ να επικοινωνήσω με τον υπεύθυνο;", category: "general" },
+      { text: "Μπορεί κάποιος από το εστιατόριο να με καλέσει;", category: "general" },
+    ],
+  },
 };
 
-const parseAIResult = (rawText) => {
+const getFallbackSuggestedQuestions = (language = "en", intent = INTENTS.NONE) => {
+  const lang = normalizeLanguageCode(language);
+  const byIntent = FALLBACK_SUGGESTED_QUESTIONS[normalizeIntent(intent)] || FALLBACK_SUGGESTED_QUESTIONS[INTENTS.NONE];
+  const questions = byIntent[lang] || byIntent.en;
+  return questions.map((item) => ({ ...item }));
+};
+
+const localizeSuggestedQuestions = ({ questions, language, intent = INTENTS.NONE }) => {
+  const normalized = normalizeSuggestedQuestions(questions);
+  if (!language || normalized.length === 0) return normalized;
+
+  const lang = normalizeLanguageCode(language);
+  const hasWrongLanguage = normalized.some((item) => detectLanguage(item.text) !== lang);
+  if (hasWrongLanguage) {
+    return getFallbackSuggestedQuestions(lang, intent);
+  }
+
+  return normalized;
+};
+
+const parseAIResult = (rawText, language) => {
   if (typeof rawText !== "string" || !rawText.trim()) {
-    return { reply: "", suggestedQuestions: [] };
+    return { reply: "", intent: INTENTS.NONE, suggestedQuestions: [] };
   }
 
   try {
     const parsed = JSON.parse(rawText);
     const reply = typeof parsed?.reply === "string" ? parsed.reply.trim() : "";
-    const suggestedQuestions = normalizeSuggestedQuestions(parsed?.suggestedQuestions);
-    return { reply, suggestedQuestions };
+    const intent = normalizeIntent(parsed?.intent);
+    const suggestedQuestions = localizeSuggestedQuestions({
+      questions: parsed?.suggestedQuestions,
+      language,
+      intent,
+    });
+    return { reply, intent, suggestedQuestions };
   } catch {
-    return { reply: rawText.trim(), suggestedQuestions: [] };
+    return { reply: rawText.trim(), intent: INTENTS.NONE, suggestedQuestions: [] };
   }
 };
 
@@ -159,12 +304,17 @@ const generateResponse = async ({
   menu,
   conversationHistory = [],
   message,
+  language = "en",
+  restaurantContext = buildRestaurantContext(),
   imageContext = "",
 }) => {
-  const menuContext = `Restaurant Menu (source of truth):\n${JSON.stringify(menu)}`;
-  const fullSystemInstruction = [systemInstructions, menuContext, imageContext]
-    .filter(Boolean)
-    .join("\n\n");
+  const fullSystemInstruction = buildSystemInstruction({
+    systemInstructions,
+    menu,
+    language,
+    restaurantContext,
+    imageContext,
+  });
 
   let response;
   try {
@@ -173,25 +323,9 @@ const generateResponse = async ({
       contents: buildContents(conversationHistory, message),
       config: {
         systemInstruction: fullSystemInstruction,
+        temperature: 0,
         responseMimeType: "application/json",
-        responseJsonSchema: {
-          type: "object",
-          properties: {
-            reply: { type: "string" },
-            suggestedQuestions: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  text: { type: "string" },
-                  category: { type: "string" },
-                },
-                required: ["text", "category"],
-              },
-            },
-          },
-          required: ["reply", "suggestedQuestions"],
-        },
+        responseJsonSchema: buildResponseJsonSchema(),
         httpOptions: {timeout: AI_TIMEOUT_MS},
       },
     });
@@ -218,7 +352,7 @@ const generateResponse = async ({
   }
 
   const rawText = response?.text;
-  const parsed = parseAIResult(rawText);
+  const parsed = parseAIResult(rawText, language);
 
   if (!parsed.reply) {
     throw createAIError(
@@ -235,13 +369,18 @@ const generateResponseStream = async ({
   menu,
   conversationHistory = [],
   message,
+  language = "en",
+  restaurantContext = buildRestaurantContext(),
   imageContext = "",
   onReplyDelta,
 }) => {
-  const menuContext = `Restaurant Menu (source of truth):\n${JSON.stringify(menu)}`;
-  const fullSystemInstruction = [systemInstructions, menuContext, imageContext]
-    .filter(Boolean)
-    .join("\n\n");
+  const fullSystemInstruction = buildSystemInstruction({
+    systemInstructions,
+    menu,
+    language,
+    restaurantContext,
+    imageContext,
+  });
 
   let stream;
   try {
@@ -250,25 +389,9 @@ const generateResponseStream = async ({
       contents: buildContents(conversationHistory, message),
       config: {
         systemInstruction: fullSystemInstruction,
+        temperature: 0,
         responseMimeType: "application/json",
-        responseJsonSchema: {
-          type: "object",
-          properties: {
-            reply: { type: "string" },
-            suggestedQuestions: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  text: { type: "string" },
-                  category: { type: "string" },
-                },
-                required: ["text", "category"],
-              },
-            },
-          },
-          required: ["reply", "suggestedQuestions"],
-        },
+        responseJsonSchema: buildResponseJsonSchema(),
         httpOptions: {timeout: AI_TIMEOUT_MS},
       },
     });
@@ -329,12 +452,16 @@ const generateResponseStream = async ({
     );
   }
 
-  const parsed = parseAIResult(accumulated);
+  const parsed = parseAIResult(accumulated, language);
   const reply = parsed.reply || lastReply;
   if (!reply) {
     throw createAIError("The AI service returned an empty response. Please try again.", 502);
   }
-  return { reply, suggestedQuestions: parsed.suggestedQuestions || [] };
+  return {
+    reply,
+    intent: parsed.intent,
+    suggestedQuestions: parsed.suggestedQuestions || [],
+  };
 };
 
 const identifyMenuItems = async ({
@@ -407,4 +534,11 @@ const identifyMenuItems = async ({
   }
 };
 
-export {generateResponse, generateResponseStream, identifyMenuItems, getFallbackSuggestedQuestions};
+export {
+  buildSystemInstruction,
+  generateResponse,
+  generateResponseStream,
+  identifyMenuItems,
+  getFallbackSuggestedQuestions,
+  localizeSuggestedQuestions,
+};

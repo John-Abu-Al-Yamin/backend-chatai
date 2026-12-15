@@ -2,9 +2,18 @@ import mongoose from "mongoose";
 
 import Conversation from "../models/conversation.model.js";
 import Menu from "../models/Menu.js";
-import { generateResponse, generateResponseStream, getFallbackSuggestedQuestions } from "./ai.service.js";
+import {
+  generateResponse,
+  generateResponseStream,
+  getFallbackSuggestedQuestions,
+  localizeSuggestedQuestions,
+} from "./ai.service.js";
 import { getMenuImages } from "./image.service.js";
 import { getLocalizedSuggestedQuestions } from "../config/suggested-questions.js";
+import { INTENTS } from "../config/intents.js";
+import { getIntentReply } from "../config/whatsapp.config.js";
+import { buildIntentActions, resolveChatIntent } from "./intent.service.js";
+import { detectLanguage } from "./language.service.js";
 
 const MAX_HISTORY_MESSAGES = Number(process.env.MAX_HISTORY_MESSAGES) || 20;
 
@@ -12,38 +21,6 @@ const createError = (message, statusCode) => {
   const error = new Error(message);
   error.statusCode = statusCode;
   return error;
-};
-
-const detectLanguage = (text) => {
-  if (/[\u0600-\u06FF\u0750-\u077F]/.test(text)) {
-    return "ar";
-  }
-
-  if (/[\u0400-\u04FF]/.test(text)) {
-    return "ru";
-  }
-
-  if (/[\u0370-\u03FF\u1F00-\u1FFF]/.test(text)) {
-    return "el";
-  }
-
-  const germanMarkers = /[äöüß]/i;
-  const germanWords =
-    /\b(ich|du|wir|ihr|kann|können|möchte|möchten|sehen|zeigen|kostet|kosten|gerne|guten|für|über|speisekarte|gericht|zutaten|enthält|enthalten|allergene|preis|bitte|danke|haben|hat|ist|und|nicht|mit|gibt|wie|welche|welcher|der|die|das|den|dem|des|ein|eine|einen|von)\b/i;
-
-  if (germanMarkers.test(text) || germanWords.test(text)) {
-    return "de";
-  }
-
-  const frenchMarkers = /[éèêëàâçîïôûùÿœ]/;
-  const frenchWords =
-    /\b(est|et|pas|avec|pour|prix|plat|carte|quel|quelle|bonjour|bonsoir|merci|je|vous|nous|voudrais|combien|coûte|être|avoir|sont|dans|sur|mais|oui|non)\b/i;
-
-  if (frenchMarkers.test(text) || frenchWords.test(text)) {
-    return "fr";
-  }
-
-  return "en";
 };
 
 const getMenuForAI = async () => {
@@ -73,6 +50,9 @@ const buildHistory = (messages = []) =>
 
 const getInitialSuggestedQuestions = (language = "en") =>
   getLocalizedSuggestedQuestions(language);
+
+const buildResponseReply = ({ reply, intent, language }) =>
+  getIntentReply({ intent, language }) || reply;
 
 const isValidSuggestedQuestions = (value) =>
   Array.isArray(value) &&
@@ -142,18 +122,20 @@ const finalizeChatResult = async ({
   images,
   referencedDishes,
   imageRequested,
+  intent = INTENTS.NONE,
+  actions = [],
 }) => {
   let safeQuestions = suggestedQuestions;
   if (!isValidSuggestedQuestions(safeQuestions)) {
     if (Array.isArray(safeQuestions) && safeQuestions.length > 0) {
       console.warn("[AI suggestions] Invalid suggestedQuestions received; using fallback.");
     }
-    safeQuestions = getFallbackSuggestedQuestions(language);
+    safeQuestions = getFallbackSuggestedQuestions(language, intent);
   }
 
   const newMessages = [
     { role: "user", content: message },
-    { role: "assistant", content: reply },
+    { role: "assistant", content: reply, intent },
   ];
 
   let savedConversation = conversation;
@@ -180,10 +162,13 @@ const finalizeChatResult = async ({
     referencedDishes: Array.isArray(referencedDishes) ? referencedDishes : [],
     imageRequested: Boolean(imageRequested),
     suggestedQuestions: safeQuestions,
+    intent,
+    actions: Array.isArray(actions) ? actions : [],
   };
 };
 
 const processChatMessage = async ({ message, conversationId }) => {
+  const language = detectLanguage(message);
   const { conversation, menu, history, images, referencedDishes, imageRequested, imageContext } =
     await prepareChatContext({ message, conversationId });
 
@@ -191,13 +176,24 @@ const processChatMessage = async ({ message, conversationId }) => {
     menu: buildMenuContext(menu),
     conversationHistory: history,
     message,
+    language,
     imageContext,
   });
 
-  const reply = typeof aiResult === "string" ? aiResult : aiResult.reply;
+  const aiReply = typeof aiResult === "string" ? aiResult : aiResult.reply;
+  const intent = resolveChatIntent({
+    intent: typeof aiResult === "object" && aiResult ? aiResult.intent : undefined,
+    message,
+    language,
+  });
+  const reply = buildResponseReply({ reply: aiReply, intent, language });
+  const actions = buildIntentActions({ conversation, intent, language });
   const augmented = augmentReferencedDishesFromReply({ message, reply, menu, imageRequested, referencedDishes, images });
-  const language = detectLanguage(message);
-  const suggestedQuestions = typeof aiResult === "object" && aiResult ? aiResult.suggestedQuestions : [];
+  const suggestedQuestions = localizeSuggestedQuestions({
+    questions: typeof aiResult === "object" && aiResult ? aiResult.suggestedQuestions : [],
+    language,
+    intent,
+  });
 
   return finalizeChatResult({
     conversation,
@@ -208,10 +204,13 @@ const processChatMessage = async ({ message, conversationId }) => {
     images: augmented.images,
     referencedDishes: augmented.referencedDishes,
     imageRequested,
+    intent,
+    actions,
   });
 };
 
 const processChatMessageStream = async ({ message, conversationId, onReplyDelta }) => {
+  const language = detectLanguage(message);
   const { conversation, menu, history, images, referencedDishes, imageRequested, imageContext } =
     await prepareChatContext({ message, conversationId });
 
@@ -219,23 +218,32 @@ const processChatMessageStream = async ({ message, conversationId, onReplyDelta 
     menu: buildMenuContext(menu),
     conversationHistory: history,
     message,
+    language,
     imageContext,
     onReplyDelta,
   });
 
-  const reply = aiResult.reply;
+  const intent = resolveChatIntent({ intent: aiResult.intent, message, language });
+  const reply = buildResponseReply({ reply: aiResult.reply, intent, language });
+  const actions = buildIntentActions({ conversation, intent, language });
   const augmented = augmentReferencedDishesFromReply({ message, reply, menu, imageRequested, referencedDishes, images });
-  const language = detectLanguage(message);
+  const suggestedQuestions = localizeSuggestedQuestions({
+    questions: aiResult.suggestedQuestions,
+    language,
+    intent,
+  });
 
   return finalizeChatResult({
     conversation,
     message,
     reply,
-    suggestedQuestions: aiResult.suggestedQuestions,
+    suggestedQuestions,
     language,
     images: augmented.images,
     referencedDishes: augmented.referencedDishes,
     imageRequested,
+    intent,
+    actions,
   });
 };
 

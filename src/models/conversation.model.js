@@ -13,6 +13,11 @@ const messageSchema = new mongoose.Schema(
       trim: true,
       maxlength: 20000,
     },
+    intent: {
+      type: String,
+      enum: ["none", "reservation", "contact_staff"],
+      default: "none",
+    },
     createdAt: {
       type: Date,
       default: Date.now,

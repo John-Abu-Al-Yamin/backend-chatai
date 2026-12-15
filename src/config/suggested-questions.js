@@ -4,30 +4,42 @@ const SUGGESTED_QUESTIONS_BY_LANGUAGE = {
     { text: "الأطباق النباتية", category: "dietary" },
     { text: "الأكثر طلباً", category: "recommendation" },
     { text: "رشّح لي طبقاً", category: "recommendation" },
+    { text: "حجز ترابيزة", category: "reservation" },
   ],
   en: [
     { text: "Explore the Menu", category: "menu" },
     { text: "Vegetarian Options", category: "dietary" },
     { text: "Best Sellers", category: "recommendation" },
     { text: "Recommend Something", category: "recommendation" },
+    { text: "Book a table", category: "reservation" },
   ],
   fr: [
     { text: "Explorer le menu", category: "menu" },
     { text: "Options végétariennes", category: "dietary" },
     { text: "Les plats préférés", category: "recommendation" },
     { text: "Recommandez-moi un plat", category: "recommendation" },
+    { text: "Réserver une table", category: "reservation" },
   ],
   ru: [
     { text: "Посмотреть меню", category: "menu" },
     { text: "Вегетарианские блюда", category: "dietary" },
     { text: "Популярные блюда", category: "recommendation" },
     { text: "Посоветуйте мне блюдо", category: "recommendation" },
+    { text: "Забронировать столик", category: "reservation" },
   ],
   de: [
     { text: "Speisekarte entdecken", category: "menu" },
     { text: "Vegetarische Gerichte", category: "dietary" },
     { text: "Beliebte Gerichte", category: "recommendation" },
     { text: "Empfiehl mir ein Gericht", category: "recommendation" },
+    { text: "Tisch reservieren", category: "reservation" },
+  ],
+  el: [
+    { text: "Δείτε το μενού", category: "menu" },
+    { text: "Χορτοφαγικά πιάτα", category: "dietary" },
+    { text: "Τα δημοφιλέστερα πιάτα", category: "recommendation" },
+    { text: "Προτείνετέ μου ένα πιάτο", category: "recommendation" },
+    { text: "Κλείστε ένα τραπέζι", category: "reservation" },
   ],
 };
 

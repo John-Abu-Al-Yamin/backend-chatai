@@ -7,7 +7,10 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "seed:menu": "node src/seeders/menu.seeder.js",
-    "migrate:menu": "node src/seeders/migrate.menu.js"
+    "migrate:menu": "node src/seeders/migrate.menu.js",
+    "test": "node --test tests/*.test.js",
+    "test:live:intents": "node tests/live-intent-scenarios.mjs",
+    "test:live:restaurant-info": "node tests/live-restaurant-info.mjs"
   },
   "keywords": [],
   "author": "",

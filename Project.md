@@ -112,3 +112,47 @@ The MVP is considered complete when:
 8. The testing checklist in this section passes.
 
 Implementation must reuse the existing backend structure, menu schema, Gemini configuration, and established project conventions. Do not add features outside this MVP scope.
+
+## 5. Actual Implementation (Current Codebase)
+
+The backend now implements the MVP chat flow and additional supporting features used by the frontend.
+
+### Implemented Endpoints
+- `POST /api/chat` — validates payload, creates/reuses conversation, builds menu + restaurant context, calls Gemini, persists messages, returns reply/metadata.
+- `POST /api/chat/stream` — same chat flow with SSE streaming events (`delta`, `done`, `error`).
+- `GET /api/chat/welcome` — returns localized suggested starter questions from `Accept-Language`.
+- `GET /api/menu` — returns all menu items.
+- `GET /api/restaurant-info` — returns the restaurant info document (working hours, recurring activities, events).
+- `GET /api/reviews` / `POST /api/reviews` — list recent reviews and create review (rating 1-5, message).
+- `GET /api/feedback` / `POST /api/feedback` — list feedback and create feedback/complaint.
+
+### Actual Chat Behavior
+- `message` is required (string, trimmed, non-empty, max `MAX_MESSAGE_LENGTH`, default 2000).
+- `conversationId` may be omitted/`null` (new conversation) or a valid MongoDB ObjectId (existing conversation).
+- Invalid `conversationId` format returns `400`; valid but missing conversation returns `404`.
+- Conversation messages are stored with `role`, `content`, `createdAt`, and assistant `intent` (`none|reservation|contact_staff`).
+- Conversation documents keep timestamps (`createdAt`, `updatedAt`) and history is preserved in MongoDB.
+- Recent history sent to AI is bounded by `MAX_HISTORY_MESSAGES` (default 20).
+- Gemini is called through `src/services/ai.service.js` using config from `src/config/ai.config.js`.
+- Menu context comes from available MongoDB menu items (`Menu.find({ available: true })`).
+- Restaurant context comes from `RestaurantInfo` and is formatted by `src/config/restaurant-info.js`.
+- Response includes: `success`, `conversationId`, `reply`, `message`, `language`, `images`, `dishes`, `referencedDishes`, `imageRequested`, `suggestedQuestions`, `intent`, `actions`.
+- Assistant replies are saved only after successful AI generation.
+
+### Additional Implemented Behavior
+- **Language detection** (`src/services/language.service.js`): Arabic, English, German, French, Russian, Greek heuristics; AI is instructed to answer in detected language.
+- **Intent handling** (`src/services/intent.service.js` + `src/config/intents.js`): resolves `reservation` / `contact_staff` / `none`, including follow-up and restaurant-info disambiguation rules.
+- **WhatsApp action** (`src/config/whatsapp.config.js`): actionable intents return a WhatsApp action payload/URL and localized handoff reply; repeated actionable action in same conversation is suppressed.
+- **Suggested questions** (`src/config/suggested-questions.js` + AI fallback/localization): welcome suggestions and post-reply suggestions are localized; invalid AI suggestions fall back safely.
+- **Image-aware chat** (`src/services/image.service.js`): detects explicit image requests, resolves referenced dishes from text/history/AI identification, returns image metadata and image context; non-image requests do not attach image galleries.
+- **Safety/validation**: JSON body limit 10kb, CORS (`FRONTEND_URL`), centralized 404/error handlers, safe error messages, Gemini timeout/error mapping.
+
+### Data/Utilities
+- Mongoose models: `Menu`, `RestaurantInfo`, `Conversation`, `Review`, `Feedback`.
+- Seeders: `menu.seeder.js` (clears + imports menu), `restaurantInfo.seeder.js` (upserts restaurant info), `migrate.menu.js` (normalizes menu fields).
+- Tests present: `tests/intent-flow.test.js`, `tests/restaurant-info-context.test.js`, `tests/suggestion-language.test.js`, plus live scripts `tests/live-intent-scenarios.mjs` and `tests/live-restaurant-info.mjs`.
+
+### Notes
+- No authentication, ordering, payments, admin dashboard, RAG/vector DB, or external session store is implemented.
+- `src/middleware/` exists but currently has no middleware modules.
+

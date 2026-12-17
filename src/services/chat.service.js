@@ -14,6 +14,8 @@ import { INTENTS } from "../config/intents.js";
 import { getIntentReply } from "../config/whatsapp.config.js";
 import { buildIntentActions, resolveChatIntent } from "./intent.service.js";
 import { detectLanguage } from "./language.service.js";
+import RestaurantInfo from "../models/RestaurantInfo.js";
+import { formatRestaurantContext } from "../config/restaurant-info.js";
 
 const MAX_HISTORY_MESSAGES = Number(process.env.MAX_HISTORY_MESSAGES) || 20;
 
@@ -38,6 +40,11 @@ const getMenuForAI = async () => {
   }
 
   return menu;
+};
+
+const getRestaurantInfoForAI = async () => {
+  const restaurantInfo = await RestaurantInfo.findOne({}).lean();
+  return formatRestaurantContext(restaurantInfo);
 };
 
 const buildMenuContext = (menu) =>
@@ -79,12 +86,12 @@ const prepareChatContext = async ({ message, conversationId }) => {
     }
   }
 
-  const menu = await getMenuForAI();
+  const [menu, restaurantContext] = await Promise.all([getMenuForAI(), getRestaurantInfoForAI()]);
   const history = conversation ? buildHistory(conversation.messages) : [];
   const imageResult = await getMenuImages({ message, conversationHistory: history, menu });
   let { images, referencedDishes, imageRequested, context: imageContext } = imageResult;
 
-  return { conversation, menu, history, images, referencedDishes, imageRequested, imageContext };
+  return { conversation, menu, restaurantContext, history, images, referencedDishes, imageRequested, imageContext };
 };
 
 const augmentReferencedDishesFromReply = ({ message, reply, menu, imageRequested, referencedDishes, images }) => {
@@ -169,11 +176,12 @@ const finalizeChatResult = async ({
 
 const processChatMessage = async ({ message, conversationId }) => {
   const language = detectLanguage(message);
-  const { conversation, menu, history, images, referencedDishes, imageRequested, imageContext } =
+  const { conversation, menu, restaurantContext, history, images, referencedDishes, imageRequested, imageContext } =
     await prepareChatContext({ message, conversationId });
 
   const aiResult = await generateResponse({
     menu: buildMenuContext(menu),
+    restaurantContext,
     conversationHistory: history,
     message,
     language,
@@ -211,11 +219,12 @@ const processChatMessage = async ({ message, conversationId }) => {
 
 const processChatMessageStream = async ({ message, conversationId, onReplyDelta }) => {
   const language = detectLanguage(message);
-  const { conversation, menu, history, images, referencedDishes, imageRequested, imageContext } =
+  const { conversation, menu, restaurantContext, history, images, referencedDishes, imageRequested, imageContext } =
     await prepareChatContext({ message, conversationId });
 
   const aiResult = await generateResponseStream({
     menu: buildMenuContext(menu),
+    restaurantContext,
     conversationHistory: history,
     message,
     language,

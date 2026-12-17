@@ -2,7 +2,7 @@ import {ai, model} from "../config/ai.config.js";
 import SYSTEM_INSTRUCTIONS from "../config/ai-instructions.js";
 import { INTENTS, normalizeIntent } from "../config/intents.js";
 import { normalizeLanguageCode } from "../config/suggested-questions.js";
-import { buildRestaurantContext } from "../config/restaurant-info.js";
+import { formatRestaurantContext } from "../config/restaurant-info.js";
 import { detectLanguage, getLanguageLabel } from "./language.service.js";
 
 const AI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 30000;
@@ -79,7 +79,7 @@ const buildLanguageContext = (language) => {
 const buildSystemInstruction = ({
   systemInstructions = SYSTEM_INSTRUCTIONS,
   language = "en",
-  restaurantContext = buildRestaurantContext(),
+  restaurantContext = formatRestaurantContext(null),
   menu,
   imageContext = "",
 }) => {
@@ -305,7 +305,7 @@ const generateResponse = async ({
   conversationHistory = [],
   message,
   language = "en",
-  restaurantContext = buildRestaurantContext(),
+  restaurantContext = formatRestaurantContext(null),
   imageContext = "",
 }) => {
   const fullSystemInstruction = buildSystemInstruction({
@@ -370,7 +370,7 @@ const generateResponseStream = async ({
   conversationHistory = [],
   message,
   language = "en",
-  restaurantContext = buildRestaurantContext(),
+  restaurantContext = formatRestaurantContext(null),
   imageContext = "",
   onReplyDelta,
 }) => {

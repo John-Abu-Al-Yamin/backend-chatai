@@ -124,4 +124,4 @@ const getChatWelcome = async (req, res) => {
   });
 };
 
-export { sendChatMessage, sendChatMessageStream, getChatWelcome, MAX_MESSAGE_LENGTH };
+export { sendChatMessage, sendChatMessageStream, getChatWelcome, MAX_MESSAGE_LENGTH, validateChatPayload };

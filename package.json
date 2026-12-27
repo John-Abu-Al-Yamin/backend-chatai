@@ -11,7 +11,9 @@
     "seed:restaurant": "node src/seeders/restaurantInfo.seeder.js",
     "test": "node --test tests/*.test.js",
     "test:live:intents": "node tests/live-intent-scenarios.mjs",
-    "test:live:restaurant-info": "node tests/live-restaurant-info.mjs"
+    "test:live:restaurant-info": "node tests/live-restaurant-info.mjs",
+    "rag:ingest": "node src/seeders/knowledge.ingest.js",
+    "rag:index:check": "node src/seeders/rag.index-check.js"
   },
   "keywords": [],
   "author": "",

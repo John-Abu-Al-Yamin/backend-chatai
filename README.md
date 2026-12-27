@@ -64,7 +64,25 @@ Chat behavior implemented in services:
   - `conversationId` must be string/null/undefined (and valid ObjectId when used)
 - Gemini errors are mapped to safe 502/504 responses; server logs diagnostic info without exposing secrets/stack traces to clients.
 - `express.json` body limit set to `10kb`.
-- CORS configured with `FRONTEND_URL` origin (default `http://localhost:5173`).
+- The current server sets CORS origin to `*` and listens on `0.0.0.0`; `FRONTEND_URL` is not currently used by `src/server.js`.
+
+### 7. Retrieval-Augmented Generation (RAG)
+- Chat retrieves relevant knowledge from MongoDB Atlas Vector Search for semantic menu and restaurant questions.
+- Knowledge ingestion currently covers menu items and restaurant information. Menu items are stored as one deterministic chunk each; restaurant hours, activities, and events are stored as separate chunks.
+- Gemini embeddings default to `gemini-embedding-001`, 768 dimensions, `RETRIEVAL_DOCUMENT` for ingested content, and `RETRIEVAL_QUERY` for questions.
+- Atlas Vector Search defaults to index `knowledge_chunks_vector_index`, vector path `embedding`, cosine similarity, and filter fields `sourceType` and `isActive`.
+- Chat combines retrieved semantic context with compact exact menu facts queried from MongoDB. Exact prices, currency, availability, and IDs come from structured menu records. If retrieval is unavailable, chat continues without retrieved chunks and attempts to use verified menu facts.
+- **Multi-tenant limitation:** `restaurantId` is not stored on knowledge chunks, indexed for Vector Search filtering, or applied to the `$vectorSearch` filter. Add it throughout ingestion, the Atlas index, and query construction before using multiple restaurants in a shared database.
+
+#### RAG roadmap and current status
+- **Implemented in code:** embedding configuration/service; `KnowledgeChunk` schema; idempotent menu and restaurant-info ingestion with stale-chunk cleanup; Atlas index definition and readiness check; vector retrieval; standard and streaming chat integration; exact-menu fact lookup and fallback behavior.
+- **Implemented commands:** `npm run rag:ingest` and `npm run rag:index:check`.
+- **Pending:** create and verify the Atlas index in the target cluster, run ingestion against the intended database, resolve the failing RAG scenario test file, and validate against live Gemini and Atlas services. Multi-tenant isolation remains a prerequisite for multi-restaurant use.
+
+#### RAG-related files in the current working tree
+- **New:** `src/config/rag.config.js` holds embedding, index, and retrieval defaults; `src/models/KnowledgeChunk.js` defines persisted chunks; `src/services/embedding.service.js`, `ingestion.service.js`, `rag.service.js`, and `vector-index.service.js` implement embedding, synchronization, retrieval, and index checks; `src/seeders/knowledge.ingest.js` and `rag.index-check.js` are the CLI entry points.
+- **Modified:** `package.json` adds the two RAG commands; `src/services/chat.service.js` selects RAG/exact facts and passes bounded context; `src/services/ai.service.js` and `src/config/ai-instructions.js` pass and explain retrieved/verified context; `src/controllers/chat.controller.js` exports payload validation for tests; `src/server.js` currently changes CORS to wildcard and binds to `0.0.0.0`.
+- **New tests/helpers:** `tests/ingestion.unit.test.js`, `rag-phase2.unit.test.js`, `rag-index.unit.test.js`, `rag-retrieval.unit.test.js`, `rag-chat-phase6.unit.test.js`, `rag-phase8.unit.test.js`, `rag-phase8.integration.test.js`, and `rag-phase8-scenarios.integration.test.js`; `tests/helpers/rag-harness.js` and `rag-phase8-fixtures.js` supply in-memory models and fixtures.
 
 ## Project Structure
 
@@ -82,6 +100,7 @@ backend/
     │   ├── intents.js               # Intent constants/normalization
     │   ├── suggested-questions.js   # Localized welcome/fallback suggestions
     │   ├── restaurant-info.js       # Restaurant context formatting helpers
+    │   ├── rag.config.js            # Embedding, Atlas index, and retrieval settings
     │   └── whatsapp.config.js       # WhatsApp action/reply config + URL builder
     ├── controllers/
     │   ├── chat.controller.js       # /chat handlers + payload validation + SSE writer
@@ -95,20 +114,28 @@ backend/
     │   ├── ai.service.js            # Gemini request/stream/parsing/dish identification
     │   ├── image.service.js         # image request detection and dish image resolution
     │   ├── intent.service.js        # intent resolution and WhatsApp action selection
-    │   └── language.service.js      # language detection + labels
+    │   ├── language.service.js      # language detection + labels
+    │   ├── embedding.service.js     # Gemini embeddings, validation, and retries
+    │   ├── ingestion.service.js     # Build/synchronize menu and restaurant chunks
+    │   ├── rag.service.js           # Atlas vector retrieval and context formatting
+    │   └── vector-index.service.js  # Atlas index definition and readiness checks
     ├── models/
     │   ├── Menu.js                  # Menu schema/model
     │   ├── RestaurantInfo.js        # Working hours, recurring activities, events schema/model
     │   ├── conversation.model.js    # Conversation/messages schema/model
     │   ├── Review.js                # Review schema/model
-    │   └── Feedback.js              # Feedback/complaint schema/model
+    │   ├── Feedback.js              # Feedback/complaint schema/model
+    │   └── KnowledgeChunk.js        # Knowledge chunks and Gemini embeddings
     ├── seeders/
     │   ├── menu.seeder.js           # Imports menu data (clears existing menu first)
     │   ├── restaurantInfo.seeder.js # Upserts restaurant info seed
-    │   └── migrate.menu.js          # Backfills/normalizes menu fields
+    │   ├── migrate.menu.js          # Backfills/normalizes menu fields
+    │   ├── knowledge.ingest.js      # RAG ingestion CLI entry point
+    │   └── rag.index-check.js       # Atlas Vector Search index check CLI
     ├── data/
     │   └── data.js                  # Menu seed data
-    └── middleware/                  # (present; no middleware files currently)
+    ├── middleware/                  # (present; no middleware files currently)
+└── tests/                           # Unit and mocked integration tests, including RAG
 ```
 
 ## API Endpoints
@@ -236,11 +263,27 @@ MAX_HISTORY_MESSAGES=20
 RESTAURANT_TIME_ZONE=Africa/Cairo
 WHATSAPP_PHONE=201286976691
 WHATSAPP_DISPLAY_PHONE=01286976691
+GEMINI_EMBEDDING_MODEL=gemini-embedding-001
+GEMINI_EMBEDDING_DIMENSIONS=768
+GEMINI_EMBEDDING_DOCUMENT_TASK=RETRIEVAL_DOCUMENT
+GEMINI_EMBEDDING_QUERY_TASK=RETRIEVAL_QUERY
+GEMINI_EMBEDDING_TIMEOUT_MS=15000
+GEMINI_EMBEDDING_MAX_RETRIES=2
+MONGODB_VECTOR_INDEX=knowledge_chunks_vector_index
+RAG_NUM_CANDIDATES=80
+RAG_TOP_K=5
+RAG_MIN_SCORE=0.55
+RAG_MAX_CONTEXT_CHUNKS=5
+RAG_MAX_CHUNK_CHARS=1200
+RAG_CHUNK_OVERLAP_CHARS=120
+RAG_MAX_VERIFIED_ITEMS=8
 ```
 
 Notes:
 - `MONGODB_URI` and `GEMINI_API_KEY` are required for full chat functionality.
 - The code provides defaults for some values (e.g. port, model, frontend URL, WhatsApp phone, time zone).
+- Embedding dimensions are clamped to 128–3072; the Atlas vector index must use the effective configured dimension.
+- `src/server.js` currently sets CORS origin to `*` and listens on `0.0.0.0`; `FRONTEND_URL` is not used by that file.
 
 ## Setup & Run
 
@@ -263,6 +306,12 @@ Notes:
    ```bash
    npm start
    ```
+6. Create the Atlas Vector Search index described below, then run:
+   ```bash
+   npm run rag:index:check
+   npm run rag:ingest
+   ```
+   The check reports index state and does not create an index. Ingestion calls Gemini and writes chunks to the database selected by `MONGODB_URI`.
 
 Server default URL: `http://localhost:5000`
 
@@ -278,6 +327,8 @@ Server default URL: `http://localhost:5000`
 | `npm test` | Run Node test runner on `tests/*.test.js` |
 | `npm run test:live:intents` | Run live intent scenario script |
 | `npm run test:live:restaurant-info` | Run live restaurant-info scenario script |
+| `npm run rag:ingest` | Ingest/synchronize menu and restaurant knowledge chunks and embeddings |
+| `npm run rag:index:check` | Check Atlas index presence, readiness, dimensions, and similarity |
 
 ## Tests
 
@@ -287,10 +338,37 @@ Current test files under `backend/tests/`:
 - `suggestion-language.test.js`
 - `live-intent-scenarios.mjs` (live script)
 - `live-restaurant-info.mjs` (live script)
+- `ingestion.unit.test.js`, `rag-phase2.unit.test.js`, `rag-index.unit.test.js`, `rag-retrieval.unit.test.js`, `rag-chat-phase6.unit.test.js`, `rag-phase8.unit.test.js`
+- `rag-phase8.integration.test.js` and `rag-phase8-scenarios.integration.test.js` (mocked; do not contact live Gemini or Atlas)
+- `helpers/rag-harness.js` and `helpers/rag-phase8-fixtures.js` (test-only in-memory models and fixtures)
+
+Latest run in this checkout: `npm test` reports **10 test files passed and 1 failed**. The failing file is `tests/rag-phase8-scenarios.integration.test.js`, with 7 of 15 subtests failing. Failures include mismatched language/exact-fact expectations and a conversation fixture missing `.save()`. Run `node tests/rag-phase8-scenarios.integration.test.js` for individual failure output. No live Atlas/Gemini test was run.
+
+### MongoDB Atlas manual setup
+
+Create a **Vector Search** index on the Mongoose `KnowledgeChunk` collection (normally `knowledgechunks`) with this default definition. If environment overrides are set, use the effective values printed by `npm run rag:index:check`.
+
+```json
+{
+  "name": "knowledge_chunks_vector_index",
+  "type": "vectorSearch",
+  "definition": {
+    "fields": [
+      { "type": "vector", "path": "embedding", "numDimensions": 768, "similarity": "cosine" },
+      { "type": "filter", "path": "sourceType" },
+      { "type": "filter", "path": "isActive" }
+    ]
+  }
+}
+```
+
+Wait until the index is `READY`/queryable, then run `npm run rag:index:check`. Ingestion currently handles menu items and restaurant information. Although the schema permits `faq` and `document` source types, no ingestion source for them is wired up. Before multi-tenant use, add `restaurantId` to each chunk, the Atlas filter definition, and every vector query filter.
 
 ## Implementation Notes
 
 - The backend includes both a standard JSON chat endpoint and an SSE streaming chat endpoint; the current frontend uses the standard endpoint.
 - The chat service persists assistant replies only after a successful AI response is generated.
 - Restaurant info context is injected into AI prompts so hours/events questions can be answered from stored restaurant data (not menu data).
+- RAG embedding, ingestion, retrieval, and chat integration are implemented. Manual Atlas index provisioning, live-service validation, and fixing the failing RAG scenario test file remain outstanding.
+- `KnowledgeChunk` stores source identity/type, chunk index, title/content/hash, embedding/model/dimensions, metadata, and active state; a unique compound index covers source type, source ID, and chunk index.
 - The `src/middleware` directory exists but currently contains no middleware modules.

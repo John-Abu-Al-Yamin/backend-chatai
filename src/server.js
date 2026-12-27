@@ -15,7 +15,8 @@ const app = express();
 // Middleware
 app.use(
   cors({
-    origin: process.env.FRONTEND_URL || "http://localhost:5173",
+    // origin: process.env.FRONTEND_URL || "http://localhost:5173",
+    origin: "*",
     allowedHeaders: ["Content-Type", "Authorization"],
   }),
 );
@@ -50,7 +51,7 @@ app.use((err, req, res, next) => {
   console.error(
     `[${req.method} ${req.originalUrl}]`,
     err.name || "Error",
-    err.message
+    err.message,
   );
 
   res.status(statusCode).json({
@@ -68,7 +69,7 @@ const startServer = async () => {
   try {
     await connectDB();
 
-    app.listen(PORT, () => {
+    app.listen(PORT, "0.0.0.0",() => {
       console.log(`Server running on http://localhost:${PORT}`);
     });
   } catch (error) {

@@ -81,13 +81,30 @@ const buildSystemInstruction = ({
   language = "en",
   restaurantContext = formatRestaurantContext(null),
   menu,
+  retrievedKnowledgeContext = "",
+  verifiedMenuFacts = "",
   imageContext = "",
 }) => {
-  const menuContext = `Restaurant Menu (source of truth for menu facts only):\n${JSON.stringify(menu)}`;
+  const hasRetrievedContext = typeof retrievedKnowledgeContext === "string" && retrievedKnowledgeContext.trim();
+  const hasVerifiedFacts = typeof verifiedMenuFacts === "string" && verifiedMenuFacts.trim();
+  const menuContext = !hasRetrievedContext && !hasVerifiedFacts && Array.isArray(menu)
+    ? `Restaurant Menu (source of truth for menu facts only):\n${JSON.stringify(menu)}`
+    : "";
+
+  const verifiedFactsBlock = hasVerifiedFacts
+    ? `VERIFIED MENU FACTS (structured database facts; source of truth for exact prices, availability, currency, IDs):\n${verifiedMenuFacts}`
+    : "VERIFIED MENU FACTS (structured database facts):\nNo verified menu facts were retrieved for this request. Do not guess prices, availability, or exact menu fields.";
+
+  const retrievedBlock = hasRetrievedContext
+    ? retrievedKnowledgeContext
+    : "RETRIEVED KNOWLEDGE CONTEXT:\nNo relevant knowledge chunks were retrieved for this request. Use RESTAURANT INFORMATION and VERIFIED MENU FACTS only. If the answer is not present, say the information is not available.";
+
   return [
     systemInstructions,
     buildLanguageContext(language),
     restaurantContext,
+    verifiedFactsBlock,
+    retrievedBlock,
     menuContext,
     imageContext,
   ]
@@ -306,6 +323,8 @@ const generateResponse = async ({
   message,
   language = "en",
   restaurantContext = formatRestaurantContext(null),
+  retrievedKnowledgeContext = "",
+  verifiedMenuFacts = "",
   imageContext = "",
 }) => {
   const fullSystemInstruction = buildSystemInstruction({
@@ -313,6 +332,8 @@ const generateResponse = async ({
     menu,
     language,
     restaurantContext,
+    retrievedKnowledgeContext,
+    verifiedMenuFacts,
     imageContext,
   });
 
@@ -371,6 +392,8 @@ const generateResponseStream = async ({
   message,
   language = "en",
   restaurantContext = formatRestaurantContext(null),
+  retrievedKnowledgeContext = "",
+  verifiedMenuFacts = "",
   imageContext = "",
   onReplyDelta,
 }) => {
@@ -379,6 +402,8 @@ const generateResponseStream = async ({
     menu,
     language,
     restaurantContext,
+    retrievedKnowledgeContext,
+    verifiedMenuFacts,
     imageContext,
   });
 

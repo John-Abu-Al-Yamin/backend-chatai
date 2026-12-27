@@ -92,7 +92,7 @@ Do not implement the following now:
 - Payments, food ordering, or table reservations.
 - Frontend implementation.
 - Redis or external session storage.
-- RAG, embeddings, or vector databases.
+- RAG, embeddings, or vector databases (these were outside the original MVP scope; the current codebase has since added a RAG implementation, tracked in section 6).
 - Advanced analytics or a restaurant admin dashboard.
 - Persistent customer identity across devices.
 - Conversation search, conversation listing, or a separate conversation retrieval API.
@@ -145,7 +145,7 @@ The backend now implements the MVP chat flow and additional supporting features 
 - **WhatsApp action** (`src/config/whatsapp.config.js`): actionable intents return a WhatsApp action payload/URL and localized handoff reply; repeated actionable action in same conversation is suppressed.
 - **Suggested questions** (`src/config/suggested-questions.js` + AI fallback/localization): welcome suggestions and post-reply suggestions are localized; invalid AI suggestions fall back safely.
 - **Image-aware chat** (`src/services/image.service.js`): detects explicit image requests, resolves referenced dishes from text/history/AI identification, returns image metadata and image context; non-image requests do not attach image galleries.
-- **Safety/validation**: JSON body limit 10kb, CORS (`FRONTEND_URL`), centralized 404/error handlers, safe error messages, Gemini timeout/error mapping.
+- **Safety/validation**: JSON body limit 10kb, centralized 404/error handlers, safe error messages, Gemini timeout/error mapping. Current `src/server.js` allows wildcard CORS and binds to `0.0.0.0`; it does not read `FRONTEND_URL`.
 
 ### Data/Utilities
 - Mongoose models: `Menu`, `RestaurantInfo`, `Conversation`, `Review`, `Feedback`.
@@ -153,6 +153,54 @@ The backend now implements the MVP chat flow and additional supporting features 
 - Tests present: `tests/intent-flow.test.js`, `tests/restaurant-info-context.test.js`, `tests/suggestion-language.test.js`, plus live scripts `tests/live-intent-scenarios.mjs` and `tests/live-restaurant-info.mjs`.
 
 ### Notes
-- No authentication, ordering, payments, admin dashboard, RAG/vector DB, or external session store is implemented.
+- No authentication, ordering, payments, admin dashboard, or external session store is implemented. RAG status is documented in section 6.
 - `src/middleware/` exists but currently has no middleware modules.
+
+## 6. RAG Implementation and Roadmap (Current Checkout)
+
+The current codebase has a RAG path in addition to the original MVP features. Implemented items:
+
+- `KnowledgeChunk` persistence with source type/ID, chunk index, content hash, embedding metadata, content, and active state. A unique compound index covers `(sourceType, sourceId, chunkIndex)`.
+- Gemini embeddings through `src/services/embedding.service.js`. Defaults are `gemini-embedding-001`, 768 dimensions, `RETRIEVAL_DOCUMENT` for documents, and `RETRIEVAL_QUERY` for questions.
+- Idempotent ingestion of menu items and restaurant information, including changed-content updates and stale-chunk deletion.
+- MongoDB Atlas Vector Search definition/checking and retrieval. Defaults: index `knowledge_chunks_vector_index`, vector field `embedding`, cosine similarity, and filter fields `sourceType` and `isActive`.
+- RAG context integration in standard and streaming chat, with compact exact menu facts queried from MongoDB and fallback behavior when retrieval fails.
+- Commands: `npm run rag:ingest` and `npm run rag:index:check`.
+
+### Current RAG checklist
+
+- [x] Implement embedding config/service and chunk schema.
+- [x] Implement menu and restaurant-info ingestion and stale chunk cleanup.
+- [x] Implement vector index definition/status checks and retrieval service.
+- [x] Integrate retrieved context and verified exact menu facts into chat.
+- [x] Add unit and mocked integration/scenario test coverage.
+- [ ] Create the Atlas Vector Search index manually in the target database and confirm it is READY with `npm run rag:index:check`.
+- [ ] Run `npm run rag:ingest` against the intended database with a valid Gemini API key.
+- [ ] Fix the failing RAG scenario test file and rerun `npm test`.
+- [ ] Validate ingestion and retrieval against live Gemini and Atlas; current automated integration tests use mocks.
+- [ ] Add `restaurantId` to knowledge chunks, the Atlas filter index, and every vector query before enabling multi-restaurant data in a shared database.
+
+Latest `npm test` run in this checkout: 10 test files passed and 1 failed. `tests/rag-phase8-scenarios.integration.test.js` has 7 failing subtests out of 15; failures include scenario expectation mismatches and a conversation test fixture without a `.save()` method. No live Atlas/Gemini validation has been run.
+
+### Atlas index definition
+
+The code's default expected index definition is:
+
+```json
+{
+  "name": "knowledge_chunks_vector_index",
+  "type": "vectorSearch",
+  "definition": {
+    "fields": [
+      { "type": "vector", "path": "embedding", "numDimensions": 768, "similarity": "cosine" },
+      { "type": "filter", "path": "sourceType" },
+      { "type": "filter", "path": "isActive" }
+    ]
+  }
+}
+```
+
+Create this in MongoDB Atlas Search / Vector Search for the `KnowledgeChunk` collection. The checker validates the configured index name, vector dimensions, similarity, and readiness but does not create or update Atlas indexes. `restaurantId` is not currently part of this index or query filter, so retrieval does not provide multi-tenant isolation.
+
+The schema accepts `faq` and `document` source types, but ingestion currently creates only `menu_item` and `restaurant_info` chunks. The server currently uses wildcard CORS and binds to `0.0.0.0`; `FRONTEND_URL` is not read in `src/server.js`.
 

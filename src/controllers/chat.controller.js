@@ -1,7 +1,6 @@
 import { processChatMessage, processChatMessageStream, getInitialSuggestedQuestions } from "../services/chat.service.js";
 import { resolveLanguageFromAcceptLanguage } from "../config/suggested-questions.js";
-
-const MAX_MESSAGE_LENGTH = Number(process.env.MAX_MESSAGE_LENGTH) || 2000;
+import { chatMessageSchema, MAX_MESSAGE_LENGTH } from "../validators/chat.schema.js";
 
 const createError = (message, statusCode) => {
   const error = new Error(message);
@@ -10,30 +9,12 @@ const createError = (message, statusCode) => {
 };
 
 const validateChatPayload = (body) => {
-  const { message, conversationId } = body ?? {};
-
-  if (typeof message !== "string") {
-    throw createError("Message is required and must be a string.", 400);
+  const result = chatMessageSchema.safeParse(body ?? {});
+  if (!result.success) {
+    const issue = result.error.issues?.[0];
+    throw createError(issue?.message || "Invalid request data.", 400);
   }
-
-  const trimmedMessage = message.trim();
-  if (!trimmedMessage) {
-    throw createError("Message cannot be empty.", 400);
-  }
-
-  if (trimmedMessage.length > MAX_MESSAGE_LENGTH) {
-    throw createError(`Message must not exceed ${MAX_MESSAGE_LENGTH} characters.`, 400);
-  }
-
-  if (
-    conversationId !== undefined &&
-    conversationId !== null &&
-    typeof conversationId !== "string"
-  ) {
-    throw createError("conversationId must be a string or null.", 400);
-  }
-
-  return { message: trimmedMessage, conversationId };
+  return result.data;
 };
 
 const toChatResponse = (result) => ({
@@ -53,7 +34,7 @@ const toChatResponse = (result) => ({
 
 const sendChatMessage = async (req, res, next) => {
   try {
-    const payload = validateChatPayload(req.body);
+    const payload = req.body;
     const result = await processChatMessage(payload);
     res.status(200).json(toChatResponse(result));
   } catch (error) {
@@ -73,7 +54,7 @@ const sendChatMessageStream = async (req, res) => {
   });
 
   try {
-    const payload = validateChatPayload(req.body);
+    const payload = req.body;
 
     res.status(200);
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");

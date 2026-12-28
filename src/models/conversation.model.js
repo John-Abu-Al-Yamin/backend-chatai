@@ -23,7 +23,7 @@ const messageSchema = new mongoose.Schema(
       default: Date.now,
     },
   },
-  { _id: false }
+  {_id: false},
 );
 
 const conversationSchema = new mongoose.Schema(
@@ -32,13 +32,18 @@ const conversationSchema = new mongoose.Schema(
       type: [messageSchema],
       default: [],
     },
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
   },
   {
     timestamps: true,
-  }
+  },
 );
 
-conversationSchema.index({ updatedAt: -1 });
+conversationSchema.index({updatedAt: -1});
 
 const Conversation = mongoose.model("Conversation", conversationSchema);
 
